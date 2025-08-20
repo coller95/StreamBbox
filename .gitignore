@@ -125,3 +125,11 @@ pip-delete-this-directory.txt
 .mypy_cache/
 .dmypy.json
 dmypy.json
+
+# C++ build artifacts
+*.o
+*.so
+*.a
+build/
+dummy_inference_cpp
+trajectory_results_cpp.json

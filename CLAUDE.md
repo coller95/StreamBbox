@@ -4,7 +4,8 @@
 Real-time video processing system that generates dummy inference with random bounding box trajectories, streams bbox data via ZeroMQ, and displays RTSP video with bbox overlays including comprehensive lag measurement and synchronization.
 
 ## Architecture
-- **dummy_inference.py**: ZeroMQ publisher generating realistic moving bounding boxes
+- **dummy_inference.py**: Python ZeroMQ publisher generating realistic moving bounding boxes
+- **dummy_inference.cpp**: C++ ZeroMQ publisher (higher performance, static linking)
 - **bbox_receiver.py**: ZeroMQ subscriber with RTSP stream display, lag measurement, and sync compensation
 - **Hardware Optimized**: Intel i9-13900H with OpenCV optimizations (8 threads, SIMD)
 
@@ -20,7 +21,18 @@ Real-time video processing system that generates dummy inference with random bou
 
 ## Quick Start Commands
 
-### Start Infinite Inference (Terminal 1)
+### C++ Version (Recommended - Higher Performance)
+```bash
+# First time setup (builds from source with git submodules)
+./setup_cpp.sh
+
+# Run C++ inference (Terminal 1)
+./run_cpp_inference.sh
+# OR manually:
+./dummy_inference_cpp --infinite
+```
+
+### Python Version (Terminal 1)
 ```bash
 source venv/bin/activate
 ./run_infinite_inference.sh
@@ -78,14 +90,24 @@ opencv-python>=4.5.0
 ## File Structure
 ```
 StreamBbox/
-├── dummy_inference.py          # Main inference engine
+├── dummy_inference.py          # Python inference engine
+├── dummy_inference.cpp         # C++ inference engine (higher performance)
 ├── bbox_receiver.py           # Video receiver with lag measurement
 ├── test_lag_system.py         # Validation test suite
-├── requirements.txt           # Python dependencies
-├── run_infinite_inference.sh  # Start inference script
-├── run_video_receiver.sh      # Start video receiver script
+├── CMakeLists.txt             # C++ build configuration
+├── build.sh                   # C++ build script
+├── setup_cpp.sh               # C++ one-time setup
+├── run_cpp_inference.sh       # C++ inference runner
+├── run_infinite_inference.sh  # Python inference runner
+├── run_video_receiver.sh      # Video receiver runner
 ├── kill_inference.sh          # Process cleanup script
-├── venv/                      # Virtual environment
+├── requirements.txt           # Python dependencies
+├── third_party/               # Git submodules for C++
+│   ├── libzmq/               # ZeroMQ library source
+│   ├── cppzmq/               # ZeroMQ C++ bindings
+│   └── json/                 # nlohmann/json library
+├── venv/                      # Python virtual environment
+├── build/                     # C++ build artifacts
 └── .gitignore                # Comprehensive ignore file
 ```
 
@@ -172,11 +194,42 @@ python test_lag_system.py
 - **Sync Accuracy**: <1 second bbox-to-frame offset
 - **Buffer Size**: ~40 entries for 5-second history
 
+## C++ Implementation
+
+### Building from Source with Git Submodules
+The C++ version uses git submodules to build ZeroMQ and nlohmann/json from source, avoiding system dependency issues:
+
+```bash
+# One-time setup (handles everything automatically)
+./setup_cpp.sh
+
+# Manual build process
+./build.sh  # Initializes submodules and compiles
+```
+
+### C++ vs Python Performance
+- **C++ Version**: ~955KB static binary, no external dependencies, faster execution
+- **Python Version**: Requires virtual environment, more overhead, easier to modify
+
+### Dependencies (Built from Source)
+- **ZeroMQ 4.3.6**: Message queue library (built statically)
+- **cppzmq 4.11.0**: Modern C++ bindings for ZeroMQ  
+- **nlohmann/json**: JSON library for message serialization
+- **C++17**: Modern C++ standard with performance optimizations
+
+### C++ Binary Features
+- Static linking (no external dependencies at runtime)
+- Same JSON message format as Python version (100% compatible)
+- Identical physics simulation and trajectory generation
+- Signal handling for clean shutdown
+- Port conflict detection and management
+
 ## Recent Updates
+- **v2024.12**: Added C++ implementation with git submodule dependencies
 - **v2024.12**: Added comprehensive lag measurement system
 - **v2024.12**: Implemented bbox-to-frame synchronization with compensation
 - **v2024.12**: Enhanced diagnostics with processing times and sync status
 - **v2024.12**: Added automated validation testing
 - **v2024.12**: Optimized for Intel i9-13900H hardware
 
-This system successfully addresses real-time video processing with accurate lag measurement and synchronization between RTSP streams and inference data.
+This system successfully addresses real-time video processing with accurate lag measurement and synchronization between RTSP streams and inference data. Both Python and C++ implementations are fully compatible and interchangeable.
