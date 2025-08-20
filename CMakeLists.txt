@@ -18,9 +18,6 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
 # Add third-party dependencies as subdirectories
 message(STATUS "Adding third-party dependencies...")
 
-# Add nlohmann/json (header-only)
-add_subdirectory(third_party/json)
-
 # Add libzmq
 set(BUILD_SHARED OFF CACHE BOOL "Build shared libraries")
 set(BUILD_STATIC ON CACHE BOOL "Build static libraries") 
@@ -36,7 +33,6 @@ add_subdirectory(third_party/cppzmq)
 # Include directories
 include_directories(third_party/libzmq/include)
 include_directories(third_party/cppzmq)
-include_directories(third_party/json/include)
 
 # Add executable
 add_executable(dummy_inference dummy_inference.cpp)
@@ -44,7 +40,6 @@ add_executable(dummy_inference dummy_inference.cpp)
 # Link libraries
 target_link_libraries(dummy_inference 
     libzmq-static
-    nlohmann_json::nlohmann_json
     pthread
 )
 
@@ -63,7 +58,7 @@ message(STATUS "  Build Type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "  C++ Standard: ${CMAKE_CXX_STANDARD}")
 message(STATUS "  Compiler: ${CMAKE_CXX_COMPILER_ID}")
 message(STATUS "  ZeroMQ: Built from source (static)")
-message(STATUS "  nlohmann/json: Built from source (header-only)")
+message(STATUS "  JSON: Manual string building (no external dependency)")
 message(STATUS "  Output: dummy_inference_cpp")
 
 # Custom target for cleaning submodules

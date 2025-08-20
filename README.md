@@ -160,8 +160,7 @@ StreamBbox/
 ├── run_*.sh                   # Execution scripts
 ├── third_party/               # Git submodules (C++)
 │   ├── libzmq/               # ZeroMQ source
-│   ├── cppzmq/               # C++ bindings
-│   └── json/                 # JSON library
+│   └── cppzmq/               # C++ bindings
 └── venv/                      # Python environment
 ```
 

@@ -132,4 +132,3 @@ dmypy.json
 *.a
 build/
 dummy_inference_cpp
-trajectory_results_cpp.json

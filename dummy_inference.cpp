@@ -1,5 +1,4 @@
 #include <iostream>
-#include <fstream>
 #include <iomanip>
 #include <vector>
 #include <random>
@@ -248,7 +247,6 @@ bool run_dummy_inference(bool infinite = false, int port = 5555) {
         } else {
             // Single trajectory mode
             auto trajectory = inference.generate_trajectory(30, 2);
-            std::vector<std::string> results;
             
             for (size_t frame_idx = 0; frame_idx < trajectory.size(); frame_idx++) {
                 // Build JSON message manually as a string
@@ -263,8 +261,6 @@ bool run_dummy_inference(bool infinite = false, int port = 5555) {
                     + ",\"timestamp\":" + dbl_to_str(get_current_timestamp(), 6)
                     + ",\"bboxes\":" + bboxes_array
                     + "}";
-                
-                results.push_back(message);
                 
                 // Send via ZeroMQ
                 zmq::message_t zmq_msg(message.size());
@@ -285,22 +281,9 @@ bool run_dummy_inference(bool infinite = false, int port = 5555) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             
-            // Save results to file as a JSON array of objects (compact)
-            std::ofstream file("trajectory_results_cpp.json");
-            if (file.is_open()) {
-                file << "[\n";
-                for (size_t i = 0; i < results.size(); ++i) {
-                    file << "  " << results[i];
-                    if (i + 1 < results.size()) file << ",\n";
-                    else file << "\n";
-                }
-                file << "]";
-                file.close();
-            }
-            
             std::cout << "\nC++ Inference complete! Generated trajectory with " 
                       << trajectory.size() << " frames." << std::endl;
-            std::cout << "Results saved to 'trajectory_results_cpp.json' and sent via ZeroMQ" << std::endl;
+            std::cout << "Results sent via ZeroMQ" << std::endl;
         }
         
     } catch (const std::exception& e) {

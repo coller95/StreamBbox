@@ -104,8 +104,7 @@ StreamBbox/
 ├── requirements.txt           # Python dependencies
 ├── third_party/               # Git submodules for C++
 │   ├── libzmq/               # ZeroMQ library source
-│   ├── cppzmq/               # ZeroMQ C++ bindings
-│   └── json/                 # nlohmann/json library
+│   └── cppzmq/               # ZeroMQ C++ bindings
 ├── venv/                      # Python virtual environment
 ├── build/                     # C++ build artifacts
 └── .gitignore                # Comprehensive ignore file
@@ -214,7 +213,7 @@ The C++ version uses git submodules to build ZeroMQ and nlohmann/json from sourc
 ### Dependencies (Built from Source)
 - **ZeroMQ 4.3.6**: Message queue library (built statically)
 - **cppzmq 4.11.0**: Modern C++ bindings for ZeroMQ  
-- **nlohmann/json**: JSON library for message serialization
+- **Manual JSON**: Custom string-based JSON generation (no external library)
 - **C++17**: Modern C++ standard with performance optimizations
 
 ### C++ Binary Features
