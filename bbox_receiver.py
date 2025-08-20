@@ -18,6 +18,26 @@ class BboxReceiver:
         self.last_bbox_time = 0
         self.bbox_timeout = bbox_timeout
         
+        # Lag measurement
+        self.frame_receive_times = []
+        self.stream_start_time = None
+        self.current_lag = 0
+        self.lag_history = []
+        self.frame_count = 0
+        self.last_bbox_frame_id = None
+        
+        # Frame timing diagnostics
+        self.frame_process_times = []
+        self.dropped_frames = 0
+        self.total_frames_processed = 0
+        self.last_fps_calc_time = 0
+        self.current_fps = 0
+        
+        # Sync compensation
+        self.bbox_buffer = []  # Buffer to store timed bbox data
+        self.frame_timestamp = 0
+        self.sync_compensation_enabled = True
+        
         cv2.setNumThreads(8)
         cv2.setUseOptimized(True)
         
@@ -33,8 +53,11 @@ class BboxReceiver:
                 actual_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                 actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 
+                self.stream_start_time = time.time()
+                
                 print(f"Successfully opened RTSP stream: {rtsp_url}")
                 print(f"Stream settings: {actual_width}x{actual_height} @ {actual_fps:.1f}fps")
+                print(f"Lag measurement enabled - monitoring sync between stream and bboxes")
             else:
                 print(f"Failed to open RTSP stream: {rtsp_url}")
                 self.cap = None
@@ -90,11 +113,150 @@ class BboxReceiver:
                 print(f"No bbox data received for {self.bbox_timeout}s - clearing drawings")
                 self.latest_bboxes = []
     
+    def calculate_stream_lag(self):
+        current_time = time.time()
+        
+        # Store frame receive time
+        self.frame_receive_times.append(current_time)
+        self.frame_count += 1
+        
+        # Keep only recent frames (last 5 seconds)
+        cutoff_time = current_time - 5.0
+        self.frame_receive_times = [t for t in self.frame_receive_times if t > cutoff_time]
+        
+        # Calculate expected vs actual frame timing
+        if len(self.frame_receive_times) >= 2:
+            expected_frame_interval = 1.0 / 25.0  # 25 FPS
+            actual_intervals = []
+            
+            for i in range(1, min(len(self.frame_receive_times), 25)):
+                interval = self.frame_receive_times[-i] - self.frame_receive_times[-i-1]
+                actual_intervals.append(interval)
+            
+            if actual_intervals:
+                avg_interval = sum(actual_intervals) / len(actual_intervals)
+                # Lag is the difference between expected and actual timing
+                frame_lag = avg_interval - expected_frame_interval
+                
+                # Also consider buffer lag (simplified)
+                buffer_lag = 0.1  # Assume 100ms buffer lag
+                
+                total_lag = max(0, frame_lag + buffer_lag)
+                self.current_lag = total_lag
+                
+                # Keep lag history for smoothing
+                self.lag_history.append(total_lag)
+                if len(self.lag_history) > 10:
+                    self.lag_history.pop(0)
+                
+                # Return smoothed lag
+                return sum(self.lag_history) / len(self.lag_history)
+        
+        return self.current_lag
+    
+    def get_sync_status(self):
+        if not self.latest_bboxes or self.last_bbox_time == 0:
+            return "NO BBOX DATA", (0, 0, 255)  # Red
+        
+        current_time = time.time()
+        bbox_age = current_time - self.last_bbox_time
+        
+        if bbox_age < 0.5:
+            return "SYNCED", (0, 255, 0)  # Green
+        elif bbox_age < 1.0:
+            return "SLIGHT LAG", (0, 255, 255)  # Yellow
+        elif bbox_age < 2.0:
+            return "LAGGING", (0, 165, 255)  # Orange
+        else:
+            return "OUT OF SYNC", (0, 0, 255)  # Red
+    
+    def get_frame_diagnostics(self):
+        current_time = time.time()
+        
+        # Calculate actual FPS based on processed frames
+        if self.last_fps_calc_time == 0:
+            self.last_fps_calc_time = current_time
+            return {
+                'processing_time': 0,
+                'avg_processing': 0,
+                'dropped_frames': self.dropped_frames,
+                'fps_actual': 0
+            }
+        
+        time_diff = current_time - self.last_fps_calc_time
+        if time_diff >= 1.0:  # Update FPS every second
+            self.current_fps = self.total_frames_processed / time_diff
+            self.last_fps_calc_time = current_time
+            self.total_frames_processed = 0
+        
+        # Average processing time
+        avg_processing = 0
+        if self.frame_process_times:
+            avg_processing = sum(self.frame_process_times[-10:]) / len(self.frame_process_times[-10:])
+        
+        # Latest processing time
+        latest_processing = self.frame_process_times[-1] if self.frame_process_times else 0
+        
+        return {
+            'processing_time': latest_processing * 1000,  # Convert to ms
+            'avg_processing': avg_processing * 1000,      # Convert to ms
+            'dropped_frames': self.dropped_frames,
+            'fps_actual': self.current_fps
+        }
+    
+    def add_bbox_to_buffer(self, bboxes, timestamp, frame_id):
+        """Add bbox data to buffer with timing information"""
+        bbox_entry = {
+            'bboxes': bboxes,
+            'timestamp': timestamp,
+            'frame_id': frame_id,
+            'received_at': time.time()
+        }
+        
+        self.bbox_buffer.append(bbox_entry)
+        
+        # Keep buffer size reasonable (last 5 seconds of data)
+        current_time = time.time()
+        self.bbox_buffer = [
+            entry for entry in self.bbox_buffer 
+            if current_time - entry['received_at'] < 5.0
+        ]
+    
+    def get_sync_compensated_bboxes(self):
+        """Get the best bbox data for current frame with lag compensation"""
+        if not self.sync_compensation_enabled or not self.bbox_buffer:
+            return self.latest_bboxes
+        
+        current_time = time.time()
+        stream_lag = self.calculate_stream_lag()
+        
+        # Target timestamp: current time minus stream lag
+        target_timestamp = current_time - stream_lag
+        
+        # Find the bbox data closest to target timestamp
+        best_entry = None
+        min_time_diff = float('inf')
+        
+        for entry in self.bbox_buffer:
+            # Use the original bbox timestamp, not when we received it
+            time_diff = abs(entry['timestamp'] - target_timestamp)
+            
+            if time_diff < min_time_diff:
+                min_time_diff = time_diff
+                best_entry = entry
+        
+        if best_entry and min_time_diff < 1.0:  # Only use if within 1 second
+            return best_entry['bboxes']
+        else:
+            # Fall back to latest if no good match
+            return self.latest_bboxes
+    
     def receive_and_display_with_video(self):
-        print("Optimized bbox receiver with video started...")
+        print("Lag-aware bbox receiver started...")
         print(f"Hardware: Intel i9-13900H, OpenCV {cv2.__version__}")
         print(f"Bbox timeout: {self.bbox_timeout}s")
-        print("Press 'q' to quit\n")
+        print("Lag measurement: ENABLED")
+        print("Press 'q' to quit, 'l' to toggle lag info\n")
         
         frame_skip = 0
         max_fps = 30
@@ -113,24 +275,107 @@ class BboxReceiver:
                         ret, frame = self.cap.read()
                         if ret:
                             if frame_skip == 0:
-                                frame_with_bboxes = self.draw_bboxes_on_frame(frame, self.latest_bboxes)
+                                # Start frame processing timing
+                                frame_start_time = time.time()
                                 
-                                status_text = f"Objects: {len(self.latest_bboxes)}"
+                                # Calculate lag and sync status
+                                stream_lag = self.calculate_stream_lag()
+                                sync_status, status_color = self.get_sync_status()
+                                diagnostics = self.get_frame_diagnostics()
+                                
+                                # Get sync-compensated bboxes for this frame
+                                compensated_bboxes = self.get_sync_compensated_bboxes()
+                                frame_with_bboxes = self.draw_bboxes_on_frame(frame, compensated_bboxes)
+                                
+                                # Enhanced status with lag information
+                                fps_display = f"FPS: {1.0/(current_time - last_frame_time):.1f}" if last_frame_time > 0 else "FPS: --"
+                                fps_actual = f"Actual: {diagnostics['fps_actual']:.1f}" if diagnostics['fps_actual'] > 0 else "Actual: --"
+                                objects_text = f"Objects: {len(compensated_bboxes)}"
+                                
+                                # Sync compensation status
+                                comp_status = "SYNC-COMP" if self.sync_compensation_enabled and len(self.bbox_buffer) > 0 else "NO-COMP"
+                                buffer_size = len(self.bbox_buffer)
+                                
+                                # Stream lag information
+                                stream_lag_ms = stream_lag * 1000
+                                lag_text = f"Stream Lag: {stream_lag_ms:.0f}ms"
+                                
+                                # Bbox data age
                                 if self.last_bbox_time > 0:
-                                    time_since_last = current_time - self.last_bbox_time
-                                    status_text += f" | Last: {time_since_last:.1f}s"
+                                    bbox_age = current_time - self.last_bbox_time
+                                    bbox_text = f"Bbox Age: {bbox_age:.1f}s"
                                 else:
-                                    status_text += " | No data"
+                                    bbox_text = "Bbox Age: No data"
                                 
-                                fps_text = f"FPS: {1.0/(current_time - last_frame_time):.1f}" if last_frame_time > 0 else "FPS: --"
+                                # Sync status with color coding
+                                sync_text = f"Sync: {sync_status}"
                                 
-                                cv2.putText(frame_with_bboxes, status_text, (10, 30), 
-                                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
-                                cv2.putText(frame_with_bboxes, fps_text, (10, 60), 
-                                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+                                # Frame timing diagnostics
+                                frame_info = f"Frame #{self.frame_count}"
+                                process_text = f"Process: {diagnostics['processing_time']:.1f}ms (avg: {diagnostics['avg_processing']:.1f}ms)"
+                                dropped_text = f"Dropped: {diagnostics['dropped_frames']}"
+                                comp_text = f"{comp_status} (Buffer: {buffer_size})"
+                                
+                                # Display all information
+                                y_offset = 25
+                                line_height = 22
+                                
+                                # Basic info (white text)
+                                cv2.putText(frame_with_bboxes, fps_display, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+                                cv2.putText(frame_with_bboxes, fps_actual, (150, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+                                y_offset += line_height
+                                
+                                cv2.putText(frame_with_bboxes, objects_text, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+                                cv2.putText(frame_with_bboxes, frame_info, (150, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+                                y_offset += line_height
+                                
+                                # Lag information (yellow text for visibility)
+                                cv2.putText(frame_with_bboxes, lag_text, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
+                                y_offset += line_height
+                                
+                                cv2.putText(frame_with_bboxes, bbox_text, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
+                                y_offset += line_height
+                                
+                                # Processing diagnostics (cyan text)
+                                cv2.putText(frame_with_bboxes, process_text, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1, cv2.LINE_AA)
+                                y_offset += line_height
+                                
+                                cv2.putText(frame_with_bboxes, dropped_text, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1, cv2.LINE_AA)
+                                y_offset += line_height
+                                
+                                # Sync status (color-coded based on status)
+                                cv2.putText(frame_with_bboxes, sync_text, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1, cv2.LINE_AA)
+                                y_offset += line_height
+                                
+                                # Sync compensation status (magenta text)
+                                comp_color = (255, 0, 255) if comp_status == "SYNC-COMP" else (128, 128, 128)
+                                cv2.putText(frame_with_bboxes, comp_text, (10, y_offset), 
+                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, comp_color, 1, cv2.LINE_AA)
                                 
                                 cv2.imshow('RTSP Stream with Bboxes', frame_with_bboxes)
+                                
+                                # End frame processing timing
+                                frame_end_time = time.time()
+                                processing_time = frame_end_time - frame_start_time
+                                self.frame_process_times.append(processing_time)
+                                
+                                # Keep only recent processing times
+                                if len(self.frame_process_times) > 30:
+                                    self.frame_process_times.pop(0)
+                                
+                                self.total_frames_processed += 1
                                 last_frame_time = current_time
+                            else:
+                                self.dropped_frames += 1
                             
                             frame_skip = (frame_skip + 1) % 2
                 
@@ -142,11 +387,15 @@ class BboxReceiver:
                     timestamp = frame_data['timestamp']
                     bboxes = frame_data['bboxes']
                     
+                    # Update latest for backward compatibility
                     self.latest_bboxes = bboxes
                     self.last_bbox_time = current_time
                     
+                    # Add to sync compensation buffer
+                    self.add_bbox_to_buffer(bboxes, timestamp, frame_num)
+                    
                     if frame_num % 10 == 0:
-                        print(f"Frame {frame_num}: {len(bboxes)} objects")
+                        print(f"Frame {frame_num}: {len(bboxes)} objects (buffered for sync)")
                     
                 except zmq.Again:
                     pass
