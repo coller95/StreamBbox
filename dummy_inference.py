@@ -2,6 +2,9 @@
 import random
 import time
 import json
+import socket
+import signal
+import sys
 from typing import List, Dict, Tuple
 import numpy as np
 import zmq
@@ -92,82 +95,130 @@ class DummyInference:
         
         return trajectory
 
-def run_dummy_inference(infinite: bool = False):
+def check_port_available(port: int) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(('', port))
+            return True
+    except OSError:
+        return False
+
+def signal_handler(signum, frame):
+    print("\nReceived interrupt signal, shutting down gracefully...")
+    sys.exit(0)
+
+def run_dummy_inference(infinite: bool = False, port: int = 5555):
     print(f"Starting dummy inference... (infinite={infinite})")
     
+    if not check_port_available(port):
+        print(f"Error: Port {port} is already in use!")
+        print(f"Kill existing process with: lsof -ti :{port} | xargs kill")
+        return False
+    
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
     context = zmq.Context()
-    socket = context.socket(zmq.PUB)
-    socket.bind("tcp://*:5555")
+    zmq_socket = None
     
-    time.sleep(1)
-    
-    inference = DummyInference()
-    
-    if infinite:
-        print("Running infinite inference - Press Ctrl+C to stop")
-        frame_counter = 0
+    try:
+        zmq_socket = context.socket(zmq.PUB)
+        zmq_socket.setsockopt(zmq.LINGER, 1000)
+        zmq_socket.bind(f"tcp://*:{port}")
+        print(f"Successfully bound to port {port}")
         
-        try:
-            while True:
-                trajectory = inference.generate_trajectory(num_frames=30, num_objects=2)
-                
-                for frame_idx, frame_bboxes in enumerate(trajectory):
-                    global_frame_idx = frame_counter * 30 + frame_idx
+        time.sleep(1)
+        
+        inference = DummyInference()
+        
+        if infinite:
+            print("Running infinite inference - Press Ctrl+C to stop")
+            frame_counter = 0
+            
+            try:
+                while True:
+                    trajectory = inference.generate_trajectory(num_frames=30, num_objects=2)
                     
-                    frame_data = {
-                        'frame': global_frame_idx,
-                        'timestamp': time.time(),
-                        'bboxes': [bbox.to_dict() for bbox in frame_bboxes]
-                    }
-                    
-                    message = json.dumps(frame_data)
-                    socket.send_string(message)
-                    
-                    print(f"Frame {global_frame_idx}: {len(frame_bboxes)} objects detected (sent via ZeroMQ)")
-                    for i, bbox in enumerate(frame_bboxes):
-                        print(f"  Object {i}: x={bbox.x:.1f}, y={bbox.y:.1f}, w={bbox.width:.1f}, h={bbox.height:.1f}, conf={bbox.confidence:.3f}")
-                    
-                    time.sleep(0.1)
-                
-                frame_counter += 1
-                
-                if frame_counter % 10 == 0:
-                    print(f"\nCompleted {frame_counter * 30} frames...")
+                    for frame_idx, frame_bboxes in enumerate(trajectory):
+                        global_frame_idx = frame_counter * 30 + frame_idx
                         
-        except KeyboardInterrupt:
-            print(f"\nInference stopped by user after {frame_counter * 30 + frame_idx + 1} frames.")
-    else:
-        trajectory = inference.generate_trajectory(num_frames=30, num_objects=2)
-        
-        results = []
-        for frame_idx, frame_bboxes in enumerate(trajectory):
-            frame_data = {
-                'frame': frame_idx,
-                'timestamp': time.time(),
-                'bboxes': [bbox.to_dict() for bbox in frame_bboxes]
-            }
-            results.append(frame_data)
+                        frame_data = {
+                            'frame': global_frame_idx,
+                            'timestamp': time.time(),
+                            'bboxes': [bbox.to_dict() for bbox in frame_bboxes]
+                        }
+                        
+                        message = json.dumps(frame_data)
+                        zmq_socket.send_string(message)
+                        
+                        print(f"Frame {global_frame_idx}: {len(frame_bboxes)} objects detected (sent via ZeroMQ)")
+                        for i, bbox in enumerate(frame_bboxes):
+                            print(f"  Object {i}: x={bbox.x:.1f}, y={bbox.y:.1f}, w={bbox.width:.1f}, h={bbox.height:.1f}, conf={bbox.confidence:.3f}")
+                        
+                        time.sleep(0.1)
+                    
+                    frame_counter += 1
+                    
+                    if frame_counter % 10 == 0:
+                        print(f"\nCompleted {frame_counter * 30} frames...")
+                            
+            except KeyboardInterrupt:
+                print(f"\nInference stopped by user after {frame_counter * 30 + frame_idx + 1} frames.")
+            except Exception as e:
+                print(f"\nError during inference: {e}")
+        else:
+            trajectory = inference.generate_trajectory(num_frames=30, num_objects=2)
             
-            message = json.dumps(frame_data)
-            socket.send_string(message)
+            results = []
+            for frame_idx, frame_bboxes in enumerate(trajectory):
+                frame_data = {
+                    'frame': frame_idx,
+                    'timestamp': time.time(),
+                    'bboxes': [bbox.to_dict() for bbox in frame_bboxes]
+                }
+                results.append(frame_data)
+                
+                message = json.dumps(frame_data)
+                zmq_socket.send_string(message)
+                
+                print(f"Frame {frame_idx}: {len(frame_bboxes)} objects detected (sent via ZeroMQ)")
+                for i, bbox in enumerate(frame_bboxes):
+                    print(f"  Object {i}: x={bbox.x:.1f}, y={bbox.y:.1f}, w={bbox.width:.1f}, h={bbox.height:.1f}, conf={bbox.confidence:.3f}")
+                
+                time.sleep(0.1)
             
-            print(f"Frame {frame_idx}: {len(frame_bboxes)} objects detected (sent via ZeroMQ)")
-            for i, bbox in enumerate(frame_bboxes):
-                print(f"  Object {i}: x={bbox.x:.1f}, y={bbox.y:.1f}, w={bbox.width:.1f}, h={bbox.height:.1f}, conf={bbox.confidence:.3f}")
+            with open('trajectory_results.json', 'w') as f:
+                json.dump(results, f, indent=2)
             
-            time.sleep(0.1)
-        
-        with open('trajectory_results.json', 'w') as f:
-            json.dump(results, f, indent=2)
-        
-        print(f"\nInference complete! Generated trajectory with {len(trajectory)} frames.")
-        print("Results saved to 'trajectory_results.json' and sent via ZeroMQ")
+            print(f"\nInference complete! Generated trajectory with {len(trajectory)} frames.")
+            print("Results saved to 'trajectory_results.json' and sent via ZeroMQ")
     
-    socket.close()
-    context.term()
+    except zmq.error.ZMQError as e:
+        print(f"ZeroMQ error: {e}")
+        return False
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        return False
+    finally:
+        if zmq_socket:
+            zmq_socket.close()
+        context.term()
+        print("ZeroMQ resources cleaned up")
+    
+    return True
 
 if __name__ == "__main__":
     import sys
     
     infinite = len(sys.argv) > 1 and sys.argv[1] == "--infinite"
-    run_dummy_inference(infinite=infinite)
+    port = 5555
+    
+    if len(sys.argv) > 2 and sys.argv[2].startswith("--port="):
+        try:
+            port = int(sys.argv[2].split("=")[1])
+        except ValueError:
+            print("Invalid port number, using default 5555")
+            port = 5555
+    
+    success = run_dummy_inference(infinite=infinite, port=port)
+    sys.exit(0 if success else 1)
