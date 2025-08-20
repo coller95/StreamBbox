@@ -11,7 +11,15 @@
 #include <netinet/in.h>
 #include <unistd.h>
 #include <zmq.hpp>
-#include <nlohmann/json.hpp>
+#include <sstream>
+#include <string>
+
+// Helper to format doubles as JSON numbers
+static std::string dbl_to_str(double v, int precision = 3) {
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(precision) << v;
+    return oss.str();
+}
 
 class BoundingBox {
 public:
@@ -20,14 +28,15 @@ public:
     BoundingBox(double x = 0.0, double y = 0.0, double width = 0.0, double height = 0.0, double confidence = 1.0)
         : x(x), y(y), width(width), height(height), confidence(confidence) {}
     
-    nlohmann::json to_json() const {
-        return nlohmann::json{
-            {"x", x},
-            {"y", y}, 
-            {"width", width},
-            {"height", height},
-            {"confidence", confidence}
-        };
+    // Return a compact JSON string representation of this bounding box
+    std::string to_json_string() const {
+        return std::string("{") 
+            + "\"x\":" + dbl_to_str(x, 3)
+            + ",\"y\":" + dbl_to_str(y, 3)
+            + ",\"width\":" + dbl_to_str(width, 3)
+            + ",\"height\":" + dbl_to_str(height, 3)
+            + ",\"confidence\":" + dbl_to_str(confidence, 3)
+            + "}";
     }
 };
 
@@ -164,7 +173,7 @@ bool run_dummy_inference(bool infinite = false, int port = 5555) {
         std::cout << "Kill existing process with: lsof -ti :" << port << " | xargs kill" << std::endl;
         return false;
     }
-    
+
     // Set up signal handlers
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
@@ -195,17 +204,18 @@ bool run_dummy_inference(bool infinite = false, int port = 5555) {
                 for (size_t frame_idx = 0; frame_idx < trajectory.size() && !should_stop; frame_idx++) {
                     int global_frame_idx = frame_counter * 30 + frame_idx;
                     
-                    // Create JSON message
-                    nlohmann::json frame_data;
-                    frame_data["frame"] = global_frame_idx;
-                    frame_data["timestamp"] = get_current_timestamp();
-                    frame_data["bboxes"] = nlohmann::json::array();
-                    
-                    for (const auto& bbox : trajectory[frame_idx]) {
-                        frame_data["bboxes"].push_back(bbox.to_json());
+                    // Build JSON message manually as a string
+                    std::string bboxes_array = "[";
+                    for (size_t bi = 0; bi < trajectory[frame_idx].size(); ++bi) {
+                        if (bi) bboxes_array += ",";
+                        bboxes_array += trajectory[frame_idx][bi].to_json_string();
                     }
+                    bboxes_array += "]";
                     
-                    std::string message = frame_data.dump();
+                    std::string message = std::string("{\"frame\":") + std::to_string(global_frame_idx)
+                        + ",\"timestamp\":" + dbl_to_str(get_current_timestamp(), 6)
+                        + ",\"bboxes\":" + bboxes_array
+                        + "}";
                     
                     // Send via ZeroMQ
                     zmq::message_t zmq_msg(message.size());
@@ -238,21 +248,23 @@ bool run_dummy_inference(bool infinite = false, int port = 5555) {
         } else {
             // Single trajectory mode
             auto trajectory = inference.generate_trajectory(30, 2);
-            std::vector<nlohmann::json> results;
+            std::vector<std::string> results;
             
             for (size_t frame_idx = 0; frame_idx < trajectory.size(); frame_idx++) {
-                nlohmann::json frame_data;
-                frame_data["frame"] = frame_idx;
-                frame_data["timestamp"] = get_current_timestamp();
-                frame_data["bboxes"] = nlohmann::json::array();
-                
-                for (const auto& bbox : trajectory[frame_idx]) {
-                    frame_data["bboxes"].push_back(bbox.to_json());
+                // Build JSON message manually as a string
+                std::string bboxes_array = "[";
+                for (size_t bi = 0; bi < trajectory[frame_idx].size(); ++bi) {
+                    if (bi) bboxes_array += ",";
+                    bboxes_array += trajectory[frame_idx][bi].to_json_string();
                 }
+                bboxes_array += "]";
                 
-                results.push_back(frame_data);
+                std::string message = std::string("{\"frame\":") + std::to_string(frame_idx)
+                    + ",\"timestamp\":" + dbl_to_str(get_current_timestamp(), 6)
+                    + ",\"bboxes\":" + bboxes_array
+                    + "}";
                 
-                std::string message = frame_data.dump();
+                results.push_back(message);
                 
                 // Send via ZeroMQ
                 zmq::message_t zmq_msg(message.size());
@@ -273,10 +285,16 @@ bool run_dummy_inference(bool infinite = false, int port = 5555) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             
-            // Save results to file
+            // Save results to file as a JSON array of objects (compact)
             std::ofstream file("trajectory_results_cpp.json");
             if (file.is_open()) {
-                file << nlohmann::json(results).dump(2);
+                file << "[\n";
+                for (size_t i = 0; i < results.size(); ++i) {
+                    file << "  " << results[i];
+                    if (i + 1 < results.size()) file << ",\n";
+                    else file << "\n";
+                }
+                file << "]";
                 file.close();
             }
             
